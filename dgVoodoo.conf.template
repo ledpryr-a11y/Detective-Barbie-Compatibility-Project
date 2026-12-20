@@ -1,0 +1,23 @@
+Version = 0x287
+
+[General]
+OutputAPI = d3d11_fl11_0
+FullScreenMode = @FULLSCREEN@
+ScalingMode = stretched_ar
+KeepWindowAspectRatio = true
+CaptureMouse = false
+CenterAppWindow = true
+
+[DirectX]
+DisableAndPassThru = false
+VideoCard = internal3D
+VRAM = 256
+Resolution = 2x
+Filtering = appdriven
+Mipmapping = appdriven
+Antialiasing = appdriven
+AppControlledScreenMode = false
+DisableAltEnterToToggleScreenMode = true
+Bilinear2DOperations = false
+dgVoodooWatermark = @WATERMARK@
+FastVideoMemoryAccess = false
