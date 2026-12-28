@@ -1,5 +1,5 @@
 # Detective Barbie Compatibility Project
-**0.1.3-beta — December 2026 — clean-machine test candidate**
+**0.1.4-beta — December 2026 — issue #1 hotfix / Windows test candidate**
 
 An unofficial compatibility installer for the English Windows release of Detective Barbie in The Mystery of the Carnival Caper (1998). This project does not include the game or third-party graphics binaries. Supply your own legally obtained original game disc/image.
 
@@ -9,7 +9,7 @@ An unofficial compatibility installer for the English Windows release of Detecti
 | --- | --- |
 | Original English Windows game disc or ISO | [My Abandonware — game listing](https://www.myabandonware.com/game/detective-barbie-in-the-mystery-of-the-carnival-caper-mog) (reference for the edition used in testing; supply media you are authorized to use) |
 | dgVoodoo2 2.87.6 | [Official GitHub release](https://github.com/dege-diosg/dgVoodoo2/releases/tag/2.87.6), regular-use `dgVoodoo2_87_6.zip` |
-| Compatibility installer | [Download v0.1.3-beta](https://github.com/ledpryr-a11y/Detective-Barbie-Compatibility-Project/raw/refs/heads/main/Detective-Barbie-Compatibility-v0.1.3-beta.zip) |
+| Compatibility installer | [Download v0.1.4-beta](https://github.com/ledpryr-a11y/Detective-Barbie-Compatibility-Project/raw/refs/heads/main/Detective-Barbie-Compatibility-v0.1.4-beta.zip) |
 
 Leave the game ZIP/ISO and dgVoodoo2 ZIP in Downloads. The compatibility installer ZIP itself must be extracted before running. Neither original game files nor dgVoodoo2 binaries are included.
 
@@ -45,7 +45,17 @@ Patched BDETECT.EXE SHA-256:
 No original binaries, save data, or diagnostic dumps are part of this distribution.
 
 ## Test status
-The three patches, graphics wrapper, registry redirect, placeholder cleanup, gameplay launch and save loading have been tested on Windows 11 using a previous installation as a starting point. The v0.1.2 clean install and initial launch were reported successful. The v0.1.3 reinstall branches have not yet been tested on Windows. The game has not been independently tested on a second machine. This build is intended for community testing. No complete campaign or all hardware configurations have been verified.
+The three patches, graphics wrapper, registry redirect, placeholder cleanup, gameplay launch and save loading have been tested on Windows 11 using a previous installation as a starting point. The v0.1.2 clean install and initial launch were reported successful. The v0.1.3 reinstall branches have not yet been tested on Windows. The game has not been independently tested on a second machine. The 0.1.4-beta executable-copy and patch helpers passed synthetic-file tests under PowerShell 7.4.13 on Linux. The full installer, Windows PowerShell 5.1, ISO mounting, registry changes, repair/fresh installation and actual gameplay have not been retested for 0.1.4-beta. This build is intended for community testing. No complete campaign or all hardware configurations have been verified.
+
+## Version 0.1.4-beta (issue #1)
+- Fixed a late copy of the original BDETECT.EXE that could restore its CD read-only attribute after the installer made the installation writable. The fixed installer clears ReadOnly on the destination after the final copy; original media is untouched.
+- Opens the installed executable exclusively for patching with an informative error if access is denied or the file is locked.
+- Verifies the pristine backup and proposed patched bytes, rechecks the original on the exclusive handle, and verifies the on-disk patched SHA-256. The three patch offsets and both published executable hashes are unchanged.
+- Applies the same destination attribute handling to the graphics wrapper copies. Existing repair/fresh folder backups, registry rollback, save preservation and graphics checks remain in place.
+- If 0.1.3 failed with WriteAllBytes access denied, extract this complete new installer ZIP and rerun Install.cmd. Select Repair / Update if the existing folder is recognized and you want to preserve its files. If it is not recognized, use a new empty destination and keep the failed folder for inspection.
+- Do not disable security software or modify the original CD/ISO. If the new build fails, report the exact new message and Windows version; redact any private paths as needed.
+
+Windows validation is still pending. See AUDIT.md for the source audit, synthetic reproduction, regression checks and full Windows checklist. The included tests use only disposable synthetic files and never run the installer itself.
 
 ## Version 0.1.3-beta
 The v0.1.2 clean installation was reported successful on Windows 11. Fullscreen had a brief rendering/focus glitch on first launch; one Alt+Tab restored the display on the test machine. Windowed remains recommended, since Alt+Tab has caused mouse problems in earlier tests.

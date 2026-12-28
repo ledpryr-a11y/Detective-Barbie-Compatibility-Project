@@ -13,6 +13,82 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
         exit $p.ExitCode
     } catch { Write-Host "Administrator approval is needed to configure the game installation registry."; exit 1 }
 }
+# Copy-Item preserves source attributes on Windows, including CD ReadOnly.
+# Always normalize the destination AFTER the final copy; never change the media.
+function Set-InstalledFileWritable([string]$path) {
+    $file = Get-Item -LiteralPath $path -Force
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Expected an ordinary installed file: $path"
+    }
+    if ($file.IsReadOnly) {
+        $file.IsReadOnly = $false
+        if ((Get-Item -LiteralPath $path -Force).IsReadOnly) {
+            throw "Could not clear the read-only attribute: $path"
+        }
+    }
+}
+function Copy-WritableInstalledFile([string]$source, [string]$destination) {
+    try {
+        if (Test-Path -LiteralPath $destination) { Set-InstalledFileWritable $destination }
+        Copy-Item -LiteralPath $source -Destination $destination -Force
+        Set-InstalledFileWritable $destination
+    } catch {
+        throw "Could not copy or make the installed file writable: $destination. Check folder permissions and close programs using the file. Original error: $($_.Exception.Message)"
+    }
+}
+function Install-VerifiedExecutable([string]$source, [string]$exe, [string]$backupFile, [string]$originalHash, [string]$patchedHash, [hashtable[]]$edits) {
+    # Do not overwrite an earlier pristine backup.
+    if (Test-Path -LiteralPath $backupFile) { throw "Original executable backup already exists: $backupFile" }
+    Copy-WritableInstalledFile $source $exe
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $originalHash) { throw 'Copied executable failed verification.' }
+    Copy-Item -LiteralPath $exe -Destination $backupFile
+    if ((Get-FileHash -LiteralPath $backupFile -Algorithm SHA256).Hash -ne $originalHash) { throw 'Original executable backup failed verification.' }
+    Write-Host "Pristine executable backup verified: $backupFile"
+    $bytes = [IO.File]::ReadAllBytes($exe)
+    foreach ($edit in $edits) {
+        if ($edit.Offset -lt 0 -or $edit.Before.Length -ne $edit.After.Length -or $edit.Offset + $edit.Before.Length -gt $bytes.Length) {
+            throw 'Patch instruction range is invalid.'
+        }
+        for ($i=0; $i -lt $edit.Before.Length; $i++) {
+            if ($bytes[$edit.Offset+$i] -ne $edit.Before[$i]) { throw 'Original instruction verification failed.' }
+            $bytes[$edit.Offset+$i] = $edit.After[$i]
+        }
+    }
+    Write-VerifiedExecutableBytes $exe $backupFile $bytes $originalHash $patchedHash
+}
+function Write-VerifiedExecutableBytes([string]$exe, [string]$backupFile, [byte[]]$bytes, [string]$originalHash, [string]$patchedHash) {
+    # Verify the complete proposed result before modifying the installed file.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $resultHash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','') }
+    finally { $sha.Dispose() }
+    if ($resultHash -ne $patchedHash) { throw 'Proposed patched executable failed verification; disk file left pristine.' }
+
+
+    $stream = $null
+    try {
+        Set-InstalledFileWritable $exe
+        # Open exclusively: detects denied access/locks without truncating the file.
+        # Keep the same handle for the write, avoiding a separate check/write race.
+        $stream = [IO.File]::Open($exe,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        # Recheck the original on this handle before writing.
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $currentHash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
+        finally { $sha.Dispose() }
+        if ($currentHash -ne $originalHash) { throw 'Installed executable changed before patching; no patch written.' }
+        $stream.Position = 0
+        $stream.Write($bytes,0,$bytes.Length)
+        $stream.Flush()
+    } catch {
+        $cause = $_.Exception
+        while ($cause.InnerException) { $cause = $cause.InnerException }
+        $code = '0x{0:X8}' -f $cause.HResult
+        throw "Could not patch installed executable: $exe. Close the game and other programs using the file, check destination permissions and security software protection history. Verified original backup: $backupFile. Error ($code): $($cause.Message)"
+    } finally {
+        if ($stream) { $stream.Dispose() }
+    }
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $patchedHash) { throw 'Patched executable failed verification.' }
+    Write-Host 'Patched executable SHA-256 verified.'
+}
 function Is-OriginalDisc([string]$path) {
     $exe = Join-Path $path 'BDETECT.EXE'
     if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath (Join-Path $path 'DATA') -PathType Container) -or !(Test-Path -LiteralPath (Join-Path $path 'AUDIO') -PathType Container)) { return $false }
@@ -117,7 +193,7 @@ $keyCreated = $false
 $oldValues = @()
 $subkey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\bdetect.exe'
 try {
-    Write-Host 'Detective Barbie Compatibility Project - 0.1.3-beta' -ForegroundColor Cyan
+    Write-Host 'Detective Barbie Compatibility Project - 0.1.4-beta' -ForegroundColor Cyan
     $discs = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'CDRom' -and $_.IsReady } | ForEach-Object { if (Is-OriginalDisc $_.RootDirectory.FullName) { $_.RootDirectory.FullName } })
     $disc = $null
     if ($discs.Count -eq 1) { $disc = $discs[0] }
@@ -233,31 +309,20 @@ try {
         & robocopy.exe $disc $dest /E /R:1 /W:1 /XD DIRECTX /XJ /NFL /NDL /NJH /NP
     }
     if ($LASTEXITCODE -ge 8) { throw "Disc copy failed (robocopy exit $LASTEXITCODE)." }
-    Get-ChildItem -LiteralPath $dest -Recurse -File -Force | ForEach-Object { $_.IsReadOnly = $false }
+    Get-ChildItem -LiteralPath $dest -Recurse -File -Force | ForEach-Object { if ($_.IsReadOnly) { Set-InstalledFileWritable $_.FullName } }
     $exe = Join-Path $dest 'BDETECT.EXE'
-    # Use verified pristine media even if repair found an already-patched executable.
-    Copy-Item -LiteralPath (Join-Path $disc 'BDETECT.EXE') -Destination $exe -Force
-    if ((Get-FileHash -LiteralPath $exe).Hash -ne $original) { throw 'Copied executable failed verification.' }
     $backup = Join-Path $dest 'CompatibilityBackup'
     if ($mode -eq 'Repair' -and (Test-Path -LiteralPath $backup)) {
         $backup = Join-Path $backup ('Repair-' + [guid]::NewGuid().ToString('N').Substring(0,8))
     }
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $backup 'BDETECT.EXE.original')
-    $bytes = [IO.File]::ReadAllBytes($exe)
     $edits = @(
         @{ Offset=0x529B1; Before=[byte[]](0x53,0x53); After=[byte[]](0xEB,0x25) },
         @{ Offset=0x27DFF; Before=[byte[]](0x66,0x9C,0x66,0x58,0x66,0x8B,0xC8); After=[byte[]](0xE9,0x85,0,0,0,0x90,0x90) },
         @{ Offset=0x373F0; Before=[byte[]](0x83,0xEC,0x44); After=[byte[]](0x33,0xC0,0xC3) }
     )
-    foreach ($edit in $edits) {
-        for ($i=0; $i -lt $edit.Before.Length; $i++) {
-            if ($bytes[$edit.Offset+$i] -ne $edit.Before[$i]) { throw 'Original instruction verification failed.' }
-            $bytes[$edit.Offset+$i] = $edit.After[$i]
-        }
-    }
-    [IO.File]::WriteAllBytes($exe,$bytes)
-    if ((Get-FileHash -LiteralPath $exe).Hash -ne $patched) { throw 'Patched executable failed verification.' }
+    # Use pristine media even if repair found an already-patched executable.
+    Install-VerifiedExecutable (Join-Path $disc 'BDETECT.EXE') $exe (Join-Path $backup 'BDETECT.EXE.original') $original $patched $edits
     $count = 0
     Get-ChildItem -LiteralPath $dest -File | Where-Object {
         $_.Name -match '^(GAMEHIST\.ORY|CURRENT\.AR[123]|SAVGAME\d+\.AR[123])$' -and $_.Length -eq 30 -and
@@ -265,9 +330,9 @@ try {
     } | ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination (Join-Path $backup ($_.Name+'.placeholder')); $count++ }
     Write-Host "Removed $count exact CD placeholders from active use."
     Write-Host "Using regular x86 wrapper: $($wrapper.DDraw)"
-    Copy-Item -LiteralPath $wrapper.DDraw -Destination (Join-Path $dest 'DDraw.dll') -Force
-    Copy-Item -LiteralPath $wrapper.D3DImm -Destination (Join-Path $dest 'D3DImm.dll') -Force
-    if ($wrapper.Cpl) { Copy-Item -LiteralPath $wrapper.Cpl -Destination (Join-Path $dest 'dgVoodooCpl.exe') -Force }
+    Copy-WritableInstalledFile $wrapper.DDraw (Join-Path $dest 'DDraw.dll')
+    Copy-WritableInstalledFile $wrapper.D3DImm (Join-Path $dest 'D3DImm.dll')
+    if ($wrapper.Cpl) { Copy-WritableInstalledFile $wrapper.Cpl (Join-Path $dest 'dgVoodooCpl.exe') }
     if ((Get-Item -LiteralPath (Join-Path $dest 'DDraw.dll')).Length -ne 256000 -or (Get-Item -LiteralPath (Join-Path $dest 'D3DImm.dll')).Length -ne 208384) { throw 'Installed graphics libraries failed the final size check.' }
     if ($mode -ne 'Repair' -or !(Test-Path -LiteralPath (Join-Path $dest 'dgVoodoo.conf') -PathType Leaf)) {
         $config = Get-Content -LiteralPath (Join-Path $root 'dgVoodoo.conf.template') -Raw
